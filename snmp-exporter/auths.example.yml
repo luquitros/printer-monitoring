@@ -1,0 +1,33 @@
+# Credenciais SNMP adicionais (opcional).
+#
+# 1. Copie este arquivo para snmp-exporter/auths.yml (ignorado pelo git).
+# 2. Ajuste/remova as credenciais abaixo.
+# 3. Aplique com: make reload
+# 4. No inventário (prometheus/targets/*.yml), escolha a credencial da
+#    impressora com o rótulo snmp_auth, por exemplo: snmp_auth: "empresa_v2"
+#
+# Sem snmp_auth, o Prometheus usa "public_v2" (definida em snmp.yml).
+
+auths:
+  # SNMP v2c com community privada (recomendado: troque a "public" de fábrica
+  # nas impressoras e deixe o acesso SNMP somente leitura).
+  empresa_v2:
+    community: troque-esta-community
+    version: 2
+
+  # SNMP v1, para impressoras antigas que não se dão bem com v2c.
+  empresa_v1:
+    community: troque-esta-community
+    version: 1
+
+  # SNMPv3 com autenticação e criptografia (authPriv).
+  # auth_protocol: MD5, SHA, SHA224, SHA256, SHA384 ou SHA512
+  # priv_protocol: DES, AES, AES192, AES256, AES192C ou AES256C
+  empresa_v3:
+    version: 3
+    username: monitoramento
+    security_level: authPriv
+    auth_protocol: SHA
+    password: troque-esta-senha
+    priv_protocol: AES
+    priv_password: troque-esta-senha

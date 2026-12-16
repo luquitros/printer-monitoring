@@ -1,0 +1,16 @@
+# Dashboards carregados de grafana/dashboards/ na pasta "Impressoras".
+#
+# Eles são somente leitura na interface: para personalizar, use "Salvar como"
+# (cópia) ou edite o JSON no repositório.
+apiVersion: 1
+
+providers:
+  - name: printer-monitoring
+    folder: Impressoras
+    folderUid: impressoras
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

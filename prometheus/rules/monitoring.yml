@@ -1,0 +1,56 @@
+# Alertas sobre o próprio monitoramento: componentes fora do ar, inventário
+# vazio ou inválido e falhas de configuração/notificação.
+
+groups:
+  - name: monitoring.stack
+    rules:
+      - alert: MonitoringComponentDown
+        expr: up{job=~"prometheus|alertmanager|blackbox-exporter|snmp-exporter|grafana"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Componente {{ $labels.job }} do monitoramento fora do ar"
+          description: "O Prometheus não consegue coletar {{ $labels.job }} ({{ $labels.instance }}) há 5 minutos. Veja `docker compose ps` e `docker compose logs {{ $labels.job }}`."
+
+      - alert: NoPrintersConfigured
+        expr: absent(up{job="printer-icmp"})
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "Nenhuma impressora cadastrada"
+          description: "O inventário prometheus/targets/*.yml está vazio ou ausente. Copie prometheus/printers.example.yml para prometheus/targets/printers.yml e cadastre as impressoras."
+
+      - alert: PrinterInventoryInvalid
+        expr: increase(prometheus_sd_file_read_errors_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Erro ao ler o inventário de impressoras"
+          description: "O Prometheus não conseguiu ler um arquivo de prometheus/targets/ (YAML inválido?). Enquanto isso, as mudanças no inventário não valem. Rode `make validate` para ver o erro."
+
+      - alert: PrometheusConfigReloadFailed
+        expr: prometheus_config_last_reload_successful == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Falha ao recarregar a configuração do Prometheus"
+          description: "A última recarga da configuração falhou; o Prometheus segue com a versão anterior. Rode `make validate` para ver o erro."
+
+      - alert: PrometheusRuleEvaluationFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Falha ao avaliar regras do Prometheus"
+          description: "{{ $value | humanize }} falhas na avaliação do grupo {{ $labels.rule_group }} nos últimos 10 minutos: alertas podem não estar disparando."
+
+      - alert: AlertmanagerNotificationsFailing
+        expr: increase(alertmanager_notifications_failed_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Falha ao enviar notificações ({{ $labels.integration }})"
+          description: "O Alertmanager não conseguiu entregar notificações pelo canal {{ $labels.integration }} nos últimos 15 minutos. Veja `docker compose logs alertmanager`."

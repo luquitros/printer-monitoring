@@ -1,0 +1,29 @@
+# Fontes de dados criadas automaticamente na inicialização do Grafana.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      prometheusType: Prometheus
+      # Menor intervalo de coleta dos jobs (printer-icmp).
+      timeInterval: 30s
+      # Mostra as regras de alerta do Prometheus no menu Alertas do Grafana.
+      manageAlerts: true
+      alertmanagerUid: alertmanager
+
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

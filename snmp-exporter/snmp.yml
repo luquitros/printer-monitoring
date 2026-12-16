@@ -1,0 +1,393 @@
+# Configuração do snmp_exporter para impressoras de rede.
+#
+# Módulo "printer" curado a partir dos módulos oficiais printer_mib, hrDevice e
+# system do snmp_exporter (MIBs RFC 3805 Printer-MIB, IANA-PRINTER-MIB e
+# RFC 2790 HOST-RESOURCES-MIB), com ajustes para painéis e alertas:
+#   - hrPrinterDetectedErrorState decodificado como Bits: uma série 0/1 por
+#     condição (jammed, noPaper, doorOpen...), pronta para alertas;
+#   - suprimentos, bandejas e alertas da impressora com rótulos legíveis
+#     (descrição, tipo e classe) em vez de só índices numéricos;
+#   - sysUpTime convertido para segundos;
+#   - walk enxuto: só as colunas usadas pelo dashboard e pelas regras.
+#
+# Teste manual contra uma impressora (com a stack no ar):
+#   make snmp-test IP=192.168.0.50
+#
+# Credenciais extras (community privada, SNMPv3) ficam em auths.yml, fora do
+# git: copie auths.example.yml. Depois de editar: make reload.
+
+auths:
+  # Community "public" de fábrica. SNMP v2c é o padrão do job printer-snmp.
+  public_v2:
+    community: public
+    security_level: noAuthNoPriv
+    auth_protocol: MD5
+    priv_protocol: DES
+    version: 2
+  # Para impressoras antigas que não suportam (ou implementam mal) o v2c.
+  public_v1:
+    community: public
+    security_level: noAuthNoPriv
+    auth_protocol: MD5
+    priv_protocol: DES
+    version: 1
+
+modules:
+  printer:
+    # Falha rápido em impressoras desligadas: 3 tentativas de 3s.
+    timeout: 3s
+    retries: 2
+    max_repetitions: 25
+
+    get:
+      - 1.3.6.1.2.1.1.1.0  # sysDescr
+      - 1.3.6.1.2.1.1.3.0  # sysUpTime
+      - 1.3.6.1.2.1.1.5.0  # sysName
+      - 1.3.6.1.2.1.1.6.0  # sysLocation
+
+    walk:
+      - 1.3.6.1.2.1.25.3.2.1.3   # hrDeviceDescr (rótulo)
+      - 1.3.6.1.2.1.25.3.2.1.5   # hrDeviceStatus
+      - 1.3.6.1.2.1.25.3.5.1.1   # hrPrinterStatus
+      - 1.3.6.1.2.1.25.3.5.1.2   # hrPrinterDetectedErrorState
+      - 1.3.6.1.2.1.43.5.1.1.16  # prtGeneralPrinterName
+      - 1.3.6.1.2.1.43.5.1.1.17  # prtGeneralSerialNumber
+      - 1.3.6.1.2.1.43.8.2.1.2   # prtInputType (rótulo)
+      - 1.3.6.1.2.1.43.8.2.1.9   # prtInputMaxCapacity
+      - 1.3.6.1.2.1.43.8.2.1.10  # prtInputCurrentLevel
+      - 1.3.6.1.2.1.43.8.2.1.13  # prtInputName (rótulo)
+      - 1.3.6.1.2.1.43.10.2.1.3  # prtMarkerCounterUnit (rótulo)
+      - 1.3.6.1.2.1.43.10.2.1.4  # prtMarkerLifeCount
+      - 1.3.6.1.2.1.43.11.1.1.4  # prtMarkerSuppliesClass (rótulo)
+      - 1.3.6.1.2.1.43.11.1.1.5  # prtMarkerSuppliesType (rótulo)
+      - 1.3.6.1.2.1.43.11.1.1.6  # prtMarkerSuppliesDescription (rótulo)
+      - 1.3.6.1.2.1.43.11.1.1.8  # prtMarkerSuppliesMaxCapacity
+      - 1.3.6.1.2.1.43.11.1.1.9  # prtMarkerSuppliesLevel
+      - 1.3.6.1.2.1.43.18.1.1.2  # prtAlertSeverityLevel
+      - 1.3.6.1.2.1.43.18.1.1.7  # prtAlertCode (rótulo)
+      - 1.3.6.1.2.1.43.18.1.1.8  # prtAlertDescription (rótulo)
+
+    metrics:
+      # ---------------------------------------------------------------- Sistema
+      - name: sysDescr
+        oid: 1.3.6.1.2.1.1.1
+        type: DisplayString
+        help: Descrição do equipamento (modelo e firmware) - 1.3.6.1.2.1.1.1
+      - name: sysUpTime
+        oid: 1.3.6.1.2.1.1.3
+        type: gauge
+        scale: 0.01
+        help: Tempo desde a última reinicialização, em segundos - 1.3.6.1.2.1.1.3
+      - name: sysName
+        oid: 1.3.6.1.2.1.1.5
+        type: DisplayString
+        help: Nome do equipamento configurado na impressora - 1.3.6.1.2.1.1.5
+      - name: sysLocation
+        oid: 1.3.6.1.2.1.1.6
+        type: DisplayString
+        help: Localização configurada na impressora - 1.3.6.1.2.1.1.6
+
+      # ------------------------------------------- Estado (HOST-RESOURCES-MIB)
+      - name: hrDeviceStatus
+        oid: 1.3.6.1.2.1.25.3.2.1.5
+        type: gauge
+        help: Estado do dispositivo (1=desconhecido, 2=operando, 3=atenção, 4=testando, 5=parado) - 1.3.6.1.2.1.25.3.2.1.5
+        indexes: &device_index
+          - labelname: hrDeviceIndex
+            type: gauge
+        lookups: &device_lookups
+          - labels: [hrDeviceIndex]
+            labelname: hrDeviceDescr
+            oid: 1.3.6.1.2.1.25.3.2.1.3
+            type: DisplayString
+      - name: hrPrinterStatus
+        oid: 1.3.6.1.2.1.25.3.5.1.1
+        type: gauge
+        help: Estado da impressora (1=outro, 2=desconhecido, 3=ociosa, 4=imprimindo, 5=aquecendo) - 1.3.6.1.2.1.25.3.5.1.1
+        indexes: *device_index
+        lookups: *device_lookups
+      - name: hrPrinterDetectedErrorState
+        oid: 1.3.6.1.2.1.25.3.5.1.2
+        # OCTET STRING em que cada bit é uma condição (RFC 3805). "Bits" gera
+        # uma série por condição, com valor 1 quando ela está ativa.
+        type: Bits
+        help: Condições de erro detectadas pela impressora (1=ativa) - 1.3.6.1.2.1.25.3.5.1.2
+        indexes: *device_index
+        enum_values:
+          0: lowPaper
+          1: noPaper
+          2: lowToner
+          3: noToner
+          4: doorOpen
+          5: jammed
+          6: offline
+          7: serviceRequested
+          8: inputTrayMissing
+          9: outputTrayMissing
+          10: markerSupplyMissing
+          11: outputNearFull
+          12: outputFull
+          13: inputTrayEmpty
+          14: overduePreventMaint
+
+      # -------------------------------------------- Identificação (Printer-MIB)
+      - name: prtGeneralPrinterName
+        oid: 1.3.6.1.2.1.43.5.1.1.16
+        type: DisplayString
+        help: Nome da impressora definido pelo administrador - 1.3.6.1.2.1.43.5.1.1.16
+        indexes: *device_index
+      - name: prtGeneralSerialNumber
+        oid: 1.3.6.1.2.1.43.5.1.1.17
+        type: DisplayString
+        help: Número de série da impressora - 1.3.6.1.2.1.43.5.1.1.17
+        indexes: *device_index
+
+      # ------------------------------------------------------ Bandejas de papel
+      - name: prtInputCurrentLevel
+        oid: 1.3.6.1.2.1.43.8.2.1.10
+        type: gauge
+        help: Papel na bandeja (-1=outro, -2=desconhecido, -3=há papel) - 1.3.6.1.2.1.43.8.2.1.10
+        indexes: &input_index
+          - labelname: hrDeviceIndex
+            type: gauge
+          - labelname: prtInputIndex
+            type: gauge
+        lookups: &input_lookups
+          - labels: [hrDeviceIndex, prtInputIndex]
+            labelname: prtInputName
+            oid: 1.3.6.1.2.1.43.8.2.1.13
+            type: DisplayString
+          - labels: [hrDeviceIndex, prtInputIndex]
+            labelname: prtInputType
+            oid: 1.3.6.1.2.1.43.8.2.1.2
+            type: EnumAsInfo
+            enum_values:
+              1: other
+              2: unknown
+              3: sheetFeedAutoRemovableTray
+              4: sheetFeedAutoNonRemovableTray
+              5: sheetFeedManual
+              6: continuousRoll
+              7: continuousFanFold
+      - name: prtInputMaxCapacity
+        oid: 1.3.6.1.2.1.43.8.2.1.9
+        type: gauge
+        help: Capacidade máxima da bandeja (-1=outro, -2=desconhecida) - 1.3.6.1.2.1.43.8.2.1.9
+        indexes: *input_index
+        lookups: *input_lookups
+
+      # ---------------------------------------------------- Contador de páginas
+      - name: prtMarkerLifeCount
+        oid: 1.3.6.1.2.1.43.10.2.1.4
+        type: counter
+        help: Contador de vida útil (normalmente páginas), na unidade de prtMarkerCounterUnit - 1.3.6.1.2.1.43.10.2.1.4
+        indexes:
+          - labelname: hrDeviceIndex
+            type: gauge
+          - labelname: prtMarkerIndex
+            type: gauge
+        lookups:
+          - labels: [hrDeviceIndex, prtMarkerIndex]
+            labelname: prtMarkerCounterUnit
+            oid: 1.3.6.1.2.1.43.10.2.1.3
+            type: EnumAsInfo
+            enum_values:
+              3: tenThousandthsOfInches
+              4: micrometers
+              5: characters
+              6: lines
+              7: impressions
+              8: sheets
+              9: dotRow
+              11: hours
+              16: feet
+              17: meters
+
+      # -------------------------------------- Suprimentos (toner, cilindro...)
+      - name: prtMarkerSuppliesLevel
+        oid: 1.3.6.1.2.1.43.11.1.1.9
+        type: gauge
+        help: Nível atual do suprimento; em recipientes (ex. toner residual) é o espaço livre (-1=outro, -2=desconhecido, -3=há suprimento) - 1.3.6.1.2.1.43.11.1.1.9
+        indexes: &supply_index
+          - labelname: hrDeviceIndex
+            type: gauge
+          - labelname: prtMarkerSuppliesIndex
+            type: gauge
+        lookups: &supply_lookups
+          - labels: [hrDeviceIndex, prtMarkerSuppliesIndex]
+            labelname: prtMarkerSuppliesDescription
+            oid: 1.3.6.1.2.1.43.11.1.1.6
+            type: DisplayString
+          - labels: [hrDeviceIndex, prtMarkerSuppliesIndex]
+            labelname: prtMarkerSuppliesClass
+            oid: 1.3.6.1.2.1.43.11.1.1.4
+            type: EnumAsInfo
+            enum_values:
+              1: other
+              3: supplyThatIsConsumed
+              4: receptacleThatIsFilled
+          - labels: [hrDeviceIndex, prtMarkerSuppliesIndex]
+            labelname: prtMarkerSuppliesType
+            oid: 1.3.6.1.2.1.43.11.1.1.5
+            type: EnumAsInfo
+            enum_values:
+              1: other
+              2: unknown
+              3: toner
+              4: wasteToner
+              5: ink
+              6: inkCartridge
+              7: inkRibbon
+              8: wasteInk
+              9: opc
+              10: developer
+              11: fuserOil
+              12: solidWax
+              13: ribbonWax
+              14: wasteWax
+              15: fuser
+              16: coronaWire
+              17: fuserOilWick
+              18: cleanerUnit
+              19: fuserCleaningPad
+              20: transferUnit
+              21: tonerCartridge
+              22: fuserOiler
+              23: water
+              24: wasteWater
+              25: glueWaterAdditive
+              26: wastePaper
+              27: bindingSupply
+              28: bandingSupply
+              29: stitchingWire
+              30: shrinkWrap
+              31: paperWrap
+              32: staples
+              33: inserts
+              34: covers
+              35: matteToner
+              36: matteInk
+      - name: prtMarkerSuppliesMaxCapacity
+        oid: 1.3.6.1.2.1.43.11.1.1.8
+        type: gauge
+        help: Capacidade máxima do suprimento (-1=outro, -2=desconhecida) - 1.3.6.1.2.1.43.11.1.1.8
+        indexes: *supply_index
+        lookups: *supply_lookups
+
+      # ------------------------------- Alertas ativos informados pela impressora
+      - name: prtAlertSeverityLevel
+        oid: 1.3.6.1.2.1.43.18.1.1.2
+        type: gauge
+        help: Alerta ativo na impressora; o valor é a severidade (1=outro, 3=crítico, 4=aviso pontual, 5=aviso) - 1.3.6.1.2.1.43.18.1.1.2
+        indexes:
+          - labelname: hrDeviceIndex
+            type: gauge
+          - labelname: prtAlertIndex
+            type: gauge
+        lookups:
+          - labels: [hrDeviceIndex, prtAlertIndex]
+            labelname: prtAlertDescription
+            oid: 1.3.6.1.2.1.43.18.1.1.8
+            type: DisplayString
+          - labels: [hrDeviceIndex, prtAlertIndex]
+            labelname: prtAlertCode
+            oid: 1.3.6.1.2.1.43.18.1.1.7
+            type: EnumAsInfo
+            # PrtAlertCodeTC (IANA-PRINTER-MIB), exceto códigos de acabamento
+            # (>= 30000), que aparecem como número.
+            enum_values:
+              1: other
+              2: unknown
+              3: coverOpen
+              4: coverClosed
+              5: interlockOpen
+              6: interlockClosed
+              7: configurationChange
+              8: jam
+              9: subunitMissing
+              10: subunitLifeAlmostOver
+              11: subunitLifeOver
+              12: subunitAlmostEmpty
+              13: subunitEmpty
+              14: subunitAlmostFull
+              15: subunitFull
+              16: subunitNearLimit
+              17: subunitAtLimit
+              18: subunitOpened
+              19: subunitClosed
+              20: subunitTurnedOn
+              21: subunitTurnedOff
+              22: subunitOffline
+              23: subunitPowerSaver
+              24: subunitWarmingUp
+              25: subunitAdded
+              26: subunitRemoved
+              27: subunitResourceAdded
+              28: subunitResourceRemoved
+              29: subunitRecoverableFailure
+              30: subunitUnrecoverableFailure
+              31: subunitRecoverableStorageError
+              32: subunitUnrecoverableStorageError
+              33: subunitMotorFailure
+              34: subunitMemoryExhausted
+              35: subunitUnderTemperature
+              36: subunitOverTemperature
+              37: subunitTimingFailure
+              38: subunitThermistorFailure
+              501: doorOpen
+              502: doorClosed
+              503: powerUp
+              504: powerDown
+              505: printerNMSReset
+              506: printerManualReset
+              507: printerReadyToPrint
+              801: inputMediaTrayMissing
+              802: inputMediaSizeChange
+              803: inputMediaWeightChange
+              804: inputMediaTypeChange
+              805: inputMediaColorChange
+              806: inputMediaFormPartsChange
+              807: inputMediaSupplyLow
+              808: inputMediaSupplyEmpty
+              809: inputMediaChangeRequest
+              810: inputManualInputRequest
+              811: inputTrayPositionFailure
+              812: inputTrayElevationFailure
+              813: inputCannotFeedSizeSelected
+              901: outputMediaTrayMissing
+              902: outputMediaTrayAlmostFull
+              903: outputMediaTrayFull
+              904: outputMailboxSelectFailure
+              1001: markerFuserUnderTemperature
+              1002: markerFuserOverTemperature
+              1003: markerFuserTimingFailure
+              1004: markerFuserThermistorFailure
+              1005: markerAdjustingPrintQuality
+              1101: markerTonerEmpty
+              1102: markerInkEmpty
+              1103: markerPrintRibbonEmpty
+              1104: markerTonerAlmostEmpty
+              1105: markerInkAlmostEmpty
+              1106: markerPrintRibbonAlmostEmpty
+              1107: markerWasteTonerReceptacleAlmostFull
+              1108: markerWasteInkReceptacleAlmostFull
+              1109: markerWasteTonerReceptacleFull
+              1110: markerWasteInkReceptacleFull
+              1111: markerOpcLifeAlmostOver
+              1112: markerOpcLifeOver
+              1113: markerDeveloperAlmostEmpty
+              1114: markerDeveloperEmpty
+              1115: markerTonerCartridgeMissing
+              1301: mediaPathMediaTrayMissing
+              1302: mediaPathMediaTrayAlmostFull
+              1303: mediaPathMediaTrayFull
+              1304: mediaPathCannotDuplexMediaSelected
+              1501: interpreterMemoryIncrease
+              1502: interpreterMemoryDecrease
+              1503: interpreterCartridgeAdded
+              1504: interpreterCartridgeDeleted
+              1505: interpreterResourceAdded
+              1506: interpreterResourceDeleted
+              1507: interpreterResourceUnavailable
+              1509: interpreterComplexPageEncountered
+              1801: alertRemovalOfBinaryChangeEntry
