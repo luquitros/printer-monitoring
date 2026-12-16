@@ -1,0 +1,15 @@
+# Abre PRs quando sair versão nova das imagens Docker e das actions.
+version: 2
+updates:
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    directory: /demo/printer-simulator
+    schedule:
+      interval: monthly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

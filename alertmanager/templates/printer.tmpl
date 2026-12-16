@@ -1,0 +1,41 @@
+{{/*
+  Mensagens das notificações em português, usadas pelos canais de
+  alertmanager.yml. Teste a renderização com `make validate`.
+*/}}
+
+{{ define "printer.status" }}{{ if eq .Status "firing" }}ALERTA{{ else }}RESOLVIDO{{ end }}{{ end }}
+
+{{ define "printer.severity" -}}
+{{ if eq . "critical" }}crítica{{ else if eq . "warning" }}aviso{{ else if eq . "info" }}informativa{{ else }}{{ . }}{{ end }}
+{{- end }}
+
+{{/* Resumo comum do grupo; se os alertas divergirem, o do primeiro + total. */}}
+{{ define "printer.title" -}}
+[{{ template "printer.status" . }}] {{ if .CommonAnnotations.summary }}{{ .CommonAnnotations.summary }}{{ else }}{{ (index .Alerts 0).Annotations.summary }}{{ if gt (len .Alerts) 1 }} ({{ len .Alerts }} alertas){{ end }}{{ end }}
+{{- end }}
+
+{{ define "printer.alert" -}}
+{{ .Annotations.summary }}
+{{ .Annotations.description }}
+{{- with .Labels.location }}
+Local: {{ . }}{{ end }}
+{{- with .Labels.instance }}
+Endereço: {{ . }}{{ end }}
+Severidade: {{ template "printer.severity" .Labels.severity }} | Desde: {{ .StartsAt | tz "America/Sao_Paulo" | date "02/01/2006 15:04" }}
+{{- end }}
+
+{{ define "printer.text" -}}
+{{ range .Alerts.Firing -}}
+{{ template "printer.alert" . }}
+
+{{ end -}}
+{{ range .Alerts.Resolved -}}
+Resolvido: {{ .Annotations.summary }}
+{{ end -}}
+{{- end }}
+
+{{ define "printer.telegram" -}}
+<b>{{ template "printer.title" . }}</b>
+
+{{ template "printer.text" . }}
+{{- end }}

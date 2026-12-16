@@ -1,0 +1,39 @@
+# Inventário de impressoras monitoradas.
+#
+# Uso: copie para prometheus/targets/printers.yml (o `make init` faz isso) e
+# cadastre suas impressoras. O Prometheus relê os arquivos de
+# prometheus/targets/ sozinho, em até 1 minuto: não precisa reiniciar nada.
+# Valide antes com `make validate`.
+#
+# Cada item da lista é um grupo de uma ou mais impressoras com os mesmos rótulos.
+#
+# targets   IP ou hostname da impressora (sem http://, sem porta)
+#
+# Rótulos (aparecem nos painéis e alertas):
+#   printer   nome amigável. Padrão: o próprio endereço
+#   location  onde a impressora fica (filial, andar, setor)
+#   ...       outros que quiser, ex.: department, site
+#
+# Opções (não viram rótulos):
+#   snmp_auth   credencial SNMP (snmp-exporter/). Padrão: public_v2
+#               public_v1 para impressoras antigas; outras em auths.yml
+#   http_url    URL da interface web. Padrão: http://<endereço>/
+#   probe_http  "false" para não testar a interface web
+#   probe_snmp  "false" para não coletar via SNMP (só ping)
+
+- targets: ["192.168.0.50"]
+  labels:
+    printer: "Brother HL-L5102DW - Financeiro"
+    location: "Matriz - 2º andar"
+
+- targets: ["192.168.0.51"]
+  labels:
+    printer: "HP Color LaserJet M479 - Marketing"
+    location: "Matriz - 3º andar"
+    http_url: "https://192.168.0.51/"
+
+- targets: ["192.168.0.60"]
+  labels:
+    printer: "Epson L3250 - Recepção"
+    location: "Filial Centro"
+    snmp_auth: "public_v1"

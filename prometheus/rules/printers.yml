@@ -1,0 +1,194 @@
+# Regras de gravação e alertas das impressoras.
+#
+# Testes: prometheus/tests/printers.test.yml (rode `make test`).
+# Alertas são roteados pelo Alertmanager (alertmanager/alertmanager.yml) pelo
+# rótulo severity: critical, warning ou info.
+
+groups:
+  - name: printer.recording
+    rules:
+      # Nível dos suprimentos em % (0 a 100). Só existe quando a impressora
+      # informa nível e capacidade numéricos; os valores especiais do
+      # Printer-MIB (-1 outro, -2 desconhecido, -3 "há suprimento") ficam de
+      # fora. Nível 0 é sempre 0%, mesmo com capacidade desconhecida. Em
+      # recipientes (toner residual) o nível é o espaço livre restante.
+      - record: printer:supply_level:percent
+        expr: |
+          clamp_max(100 * (prtMarkerSuppliesLevel >= 0) / (prtMarkerSuppliesMaxCapacity > 0), 100)
+          or
+          (prtMarkerSuppliesLevel == 0)
+
+      # Papel nas bandejas em %, com as mesmas regras.
+      - record: printer:input_level:percent
+        expr: |
+          clamp_max(100 * (prtInputCurrentLevel >= 0) / (prtInputMaxCapacity > 0), 100)
+          or
+          (prtInputCurrentLevel == 0)
+
+  - name: printer.availability
+    rules:
+      - alert: PrinterDown
+        expr: probe_success{job="printer-icmp"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Impressora {{ $labels.printer }} fora do ar"
+          description: "{{ $labels.printer }} não responde ao ping há mais de 5 minutos. Verifique se está ligada e conectada à rede."
+
+      - alert: PrinterNetworkUnstable
+        expr: changes(probe_success{job="printer-icmp"}[30m]) >= 6
+        labels:
+          severity: warning
+        annotations:
+          summary: "Conexão instável com a impressora {{ $labels.printer }}"
+          description: "O ping para {{ $labels.printer }} alternou entre sucesso e falha {{ $value }} vezes em 30 minutos. Verifique cabo, porta do switch ou sinal Wi-Fi."
+
+      - alert: PrinterSnmpUnreachable
+        expr: |
+          up{job="printer-snmp"} == 0
+          unless on (instance) (probe_success{job="printer-icmp"} == 0)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Impressora {{ $labels.printer }} não responde via SNMP"
+          description: "{{ $labels.printer }} responde ao ping, mas não ao SNMP há 10 minutos: sem dados de toner, páginas e erros. Confira se o SNMP está habilitado na impressora e se a credencial (snmp_auth no inventário) está correta."
+
+      - alert: PrinterWebInterfaceDown
+        expr: |
+          probe_success{job="printer-http"} == 0
+          unless on (instance) (probe_success{job="printer-icmp"} == 0)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Interface web da impressora {{ $labels.printer }} não responde"
+          description: "{{ $labels.printer }} responde ao ping, mas a interface web não responde há 15 minutos. Se a impressora não tem interface web, use probe_http: \"false\" no inventário."
+
+  - name: printer.supplies
+    rules:
+      - alert: PrinterSupplyLow
+        expr: printer:supply_level:percent{prtMarkerSuppliesClass!="receptacleThatIsFilled"} < 15
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.prtMarkerSuppliesDescription }} baixo em {{ $labels.printer }}"
+          description: "{{ $labels.prtMarkerSuppliesDescription }} da impressora {{ $labels.printer }} está em {{ $value | humanize }}%. Providencie a reposição."
+
+      - alert: PrinterSupplyCritical
+        expr: printer:supply_level:percent{prtMarkerSuppliesClass!="receptacleThatIsFilled"} < 5
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.prtMarkerSuppliesDescription }} acabando em {{ $labels.printer }}"
+          description: "{{ $labels.prtMarkerSuppliesDescription }} da impressora {{ $labels.printer }} está em {{ $value | humanize }}%. Substitua o quanto antes."
+
+      - alert: PrinterWasteContainerAlmostFull
+        expr: printer:supply_level:percent{prtMarkerSuppliesClass="receptacleThatIsFilled"} < 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.prtMarkerSuppliesDescription }} quase cheio em {{ $labels.printer }}"
+          description: "Resta {{ $value | humanize }}% de espaço em {{ $labels.prtMarkerSuppliesDescription }} da impressora {{ $labels.printer }}. Providencie a troca."
+
+      # Impressoras que não informam o nível numérico (só "há toner") sinalizam
+      # toner baixo/vazio pelos bits de erro. Só vale para elas, para não
+      # duplicar os alertas acima.
+      - alert: PrinterTonerLow
+        expr: |
+          hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="lowToner"} == 1
+          unless on (instance) printer:supply_level:percent
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Toner baixo em {{ $labels.printer }}"
+          description: "A impressora {{ $labels.printer }} informa toner baixo. Providencie a reposição."
+
+      - alert: PrinterTonerEmpty
+        expr: |
+          hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="noToner"} == 1
+          unless on (instance) printer:supply_level:percent
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Toner acabou em {{ $labels.printer }}"
+          description: "A impressora {{ $labels.printer }} informa que está sem toner."
+
+  - name: printer.conditions
+    rules:
+      # Condições informadas pela própria impressora (HOST-RESOURCES-MIB,
+      # hrPrinterDetectedErrorState).
+      - alert: PrinterPaperJam
+        expr: hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="jammed"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Papel atolado em {{ $labels.printer }}"
+          description: "A impressora {{ $labels.printer }} informa papel atolado há mais de 2 minutos."
+
+      - alert: PrinterOutOfPaper
+        expr: hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="noPaper"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sem papel em {{ $labels.printer }}"
+          description: "A impressora {{ $labels.printer }} está sem papel há mais de 5 minutos."
+
+      - alert: PrinterDoorOpen
+        expr: hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="doorOpen"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tampa aberta em {{ $labels.printer }}"
+          description: "Uma tampa ou porta da impressora {{ $labels.printer }} está aberta há mais de 10 minutos."
+
+      - alert: PrinterOutputTrayFull
+        expr: hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="outputFull"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bandeja de saída cheia em {{ $labels.printer }}"
+          description: "A bandeja de saída da impressora {{ $labels.printer }} está cheia há mais de 10 minutos."
+
+      - alert: PrinterReportsOffline
+        expr: hrPrinterDetectedErrorState{hrPrinterDetectedErrorState="offline"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Impressora {{ $labels.printer }} informa estar offline"
+          description: "{{ $labels.printer }} responde na rede, mas informa estar offline (pausada ou aguardando intervenção) há mais de 10 minutos."
+
+      - alert: PrinterServiceRequested
+        expr: hrPrinterDetectedErrorState{hrPrinterDetectedErrorState=~"serviceRequested|overduePreventMaint"} == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Impressora {{ $labels.printer }} pede manutenção"
+          description: "A impressora {{ $labels.printer }} solicita manutenção ({{ $labels.hrPrinterDetectedErrorState }}). Consulte o painel da impressora ou o suporte técnico."
+
+      # Estado "parado" (down) sem nenhuma das condições acima: falha de
+      # hardware ou erro específico do fabricante. A tabela "Alertas
+      # informados pelas impressoras" do dashboard mostra o detalhe.
+      - alert: PrinterErrorState
+        expr: |
+          (hrDeviceStatus == 5 and on (instance, hrDeviceIndex) hrPrinterStatus)
+          unless on (instance)
+          (hrPrinterDetectedErrorState{hrPrinterDetectedErrorState=~"jammed|noPaper|noToner|doorOpen|offline|outputFull|inputTrayMissing|outputTrayMissing|markerSupplyMissing"} == 1)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Impressora {{ $labels.printer }} em estado de erro"
+          description: "{{ $labels.hrDeviceDescr }} ({{ $labels.printer }}) informa estado de erro há mais de 10 minutos, sem uma causa padrão identificada. Veja os alertas informados pela impressora no dashboard."

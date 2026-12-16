@@ -1,0 +1,365 @@
+# Testes das regras de prometheus/rules/. Rode com `make test`.
+# Referência: https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/
+
+rule_files:
+  - ../rules/printers.yml
+  - ../rules/monitoring.yml
+
+evaluation_interval: 1m
+
+tests:
+  # -------------------------------------------------- Nível dos suprimentos (%)
+  - name: nivel de suprimento em porcentagem e valores especiais
+    interval: 1m
+    input_series:
+      # 240 de 3000 = 8%
+      - series: 'prtMarkerSuppliesLevel{instance="p1",prtMarkerSuppliesIndex="1"}'
+        values: "240"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",prtMarkerSuppliesIndex="1"}'
+        values: "3000"
+      # -3 = "há suprimento" (sem número): fica de fora
+      - series: 'prtMarkerSuppliesLevel{instance="p1",prtMarkerSuppliesIndex="2"}'
+        values: "-3"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",prtMarkerSuppliesIndex="2"}'
+        values: "100"
+      # 0 com capacidade desconhecida (-2) = vazio, 0%
+      - series: 'prtMarkerSuppliesLevel{instance="p1",prtMarkerSuppliesIndex="3"}'
+        values: "0"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",prtMarkerSuppliesIndex="3"}'
+        values: "-2"
+      # nível acima da capacidade é limitado a 100%
+      - series: 'prtMarkerSuppliesLevel{instance="p1",prtMarkerSuppliesIndex="4"}'
+        values: "130"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",prtMarkerSuppliesIndex="4"}'
+        values: "100"
+      # nível e capacidade desconhecidos: fica de fora
+      - series: 'prtMarkerSuppliesLevel{instance="p1",prtMarkerSuppliesIndex="5"}'
+        values: "-2"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",prtMarkerSuppliesIndex="5"}'
+        values: "-2"
+    promql_expr_test:
+      - expr: printer:supply_level:percent
+        eval_time: 0m
+        exp_samples:
+          - labels: 'printer:supply_level:percent{instance="p1",prtMarkerSuppliesIndex="1"}'
+            value: 8
+          - labels: 'printer:supply_level:percent{instance="p1",prtMarkerSuppliesIndex="3"}'
+            value: 0
+          - labels: 'printer:supply_level:percent{instance="p1",prtMarkerSuppliesIndex="4"}'
+            value: 100
+
+  - name: papel nas bandejas em porcentagem
+    interval: 1m
+    input_series:
+      - series: 'prtInputCurrentLevel{instance="p1",prtInputIndex="1"}'
+        values: "125"
+      - series: 'prtInputMaxCapacity{instance="p1",prtInputIndex="1"}'
+        values: "250"
+      - series: 'prtInputCurrentLevel{instance="p1",prtInputIndex="2"}'
+        values: "-3"
+      - series: 'prtInputMaxCapacity{instance="p1",prtInputIndex="2"}'
+        values: "500"
+    promql_expr_test:
+      - expr: printer:input_level:percent
+        eval_time: 0m
+        exp_samples:
+          - labels: 'printer:input_level:percent{instance="p1",prtInputIndex="1"}'
+            value: 50
+
+  # ------------------------------------------------------------ Disponibilidade
+  - name: impressora fora do ar dispara apos 5 minutos
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="printer-icmp",instance="10.0.0.1",printer="Brother Financeiro",location="2º andar"}'
+        values: "1 1 0x10"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PrinterDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PrinterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: printer-icmp
+              instance: 10.0.0.1
+              printer: Brother Financeiro
+              location: 2º andar
+            exp_annotations:
+              summary: "Impressora Brother Financeiro fora do ar"
+              description: "Brother Financeiro não responde ao ping há mais de 5 minutos. Verifique se está ligada e conectada à rede."
+
+  - name: oscilacao de rede
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="printer-icmp",instance="10.0.0.1",printer="Brother"}'
+        values: "1 0 1 0 1 0 1 0 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PrinterNetworkUnstable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PrinterNetworkUnstable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: printer-icmp
+              instance: 10.0.0.1
+              printer: Brother
+            exp_annotations:
+              summary: "Conexão instável com a impressora Brother"
+              description: "O ping para Brother alternou entre sucesso e falha 8 vezes em 30 minutos. Verifique cabo, porta do switch ou sinal Wi-Fi."
+
+  - name: snmp e web sem resposta so alertam se a impressora responde ao ping
+    interval: 1m
+    input_series:
+      # p1: na rede, mas sem SNMP nem web
+      - series: 'probe_success{job="printer-icmp",instance="p1",printer="P1"}'
+        values: "1x20"
+      - series: 'up{job="printer-snmp",instance="p1",printer="P1"}'
+        values: "0x20"
+      - series: 'probe_success{job="printer-http",instance="p1",printer="P1"}'
+        values: "0x20"
+      # p2: desligada; só PrinterDown deve tratar dela
+      - series: 'probe_success{job="printer-icmp",instance="p2",printer="P2"}'
+        values: "0x20"
+      - series: 'up{job="printer-snmp",instance="p2",printer="P2"}'
+        values: "0x20"
+      - series: 'probe_success{job="printer-http",instance="p2",printer="P2"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: PrinterSnmpUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: printer-snmp
+              instance: p1
+              printer: P1
+            exp_annotations:
+              summary: "Impressora P1 não responde via SNMP"
+              description: "P1 responde ao ping, mas não ao SNMP há 10 minutos: sem dados de toner, páginas e erros. Confira se o SNMP está habilitado na impressora e se a credencial (snmp_auth no inventário) está correta."
+      - eval_time: 16m
+        alertname: PrinterWebInterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: printer-http
+              instance: p1
+              printer: P1
+            exp_annotations:
+              summary: "Interface web da impressora P1 não responde"
+              description: 'P1 responde ao ping, mas a interface web não responde há 15 minutos. Se a impressora não tem interface web, use probe_http: "false" no inventário.'
+
+  # ---------------------------------------------------------------- Suprimentos
+  - name: toner baixo, acabando e recipiente de residuo
+    interval: 1m
+    input_series:
+      - series: 'prtMarkerSuppliesLevel{instance="p1",printer="HP",hrDeviceIndex="1",prtMarkerSuppliesIndex="2",prtMarkerSuppliesClass="supplyThatIsConsumed",prtMarkerSuppliesDescription="Cartucho ciano"}'
+        values: "3x20"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",printer="HP",hrDeviceIndex="1",prtMarkerSuppliesIndex="2",prtMarkerSuppliesClass="supplyThatIsConsumed",prtMarkerSuppliesDescription="Cartucho ciano"}'
+        values: "100x20"
+      - series: 'prtMarkerSuppliesLevel{instance="p1",printer="HP",hrDeviceIndex="1",prtMarkerSuppliesIndex="4",prtMarkerSuppliesClass="supplyThatIsConsumed",prtMarkerSuppliesDescription="Cartucho amarelo"}'
+        values: "18x20"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",printer="HP",hrDeviceIndex="1",prtMarkerSuppliesIndex="4",prtMarkerSuppliesClass="supplyThatIsConsumed",prtMarkerSuppliesDescription="Cartucho amarelo"}'
+        values: "100x20"
+      # recipiente com 6% de espaço livre: quase cheio, mas não é "suprimento baixo"
+      - series: 'prtMarkerSuppliesLevel{instance="p1",printer="HP",hrDeviceIndex="1",prtMarkerSuppliesIndex="5",prtMarkerSuppliesClass="receptacleThatIsFilled",prtMarkerSuppliesDescription="Toner residual"}'
+        values: "6x20"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",printer="HP",hrDeviceIndex="1",prtMarkerSuppliesIndex="5",prtMarkerSuppliesClass="receptacleThatIsFilled",prtMarkerSuppliesDescription="Toner residual"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PrinterSupplyLow
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PrinterSupplyLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: p1
+              printer: HP
+              hrDeviceIndex: "1"
+              prtMarkerSuppliesIndex: "2"
+              prtMarkerSuppliesClass: supplyThatIsConsumed
+              prtMarkerSuppliesDescription: Cartucho ciano
+            exp_annotations:
+              summary: "Cartucho ciano baixo em HP"
+              description: "Cartucho ciano da impressora HP está em 3%. Providencie a reposição."
+      - eval_time: 16m
+        alertname: PrinterSupplyCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: p1
+              printer: HP
+              hrDeviceIndex: "1"
+              prtMarkerSuppliesIndex: "2"
+              prtMarkerSuppliesClass: supplyThatIsConsumed
+              prtMarkerSuppliesDescription: Cartucho ciano
+            exp_annotations:
+              summary: "Cartucho ciano acabando em HP"
+              description: "Cartucho ciano da impressora HP está em 3%. Substitua o quanto antes."
+      - eval_time: 16m
+        alertname: PrinterWasteContainerAlmostFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: p1
+              printer: HP
+              hrDeviceIndex: "1"
+              prtMarkerSuppliesIndex: "5"
+              prtMarkerSuppliesClass: receptacleThatIsFilled
+              prtMarkerSuppliesDescription: Toner residual
+            exp_annotations:
+              summary: "Toner residual quase cheio em HP"
+              description: "Resta 6% de espaço em Toner residual da impressora HP. Providencie a troca."
+
+  - name: toner pelos bits de erro so sem nivel numerico
+    interval: 1m
+    input_series:
+      # p1 informa só "há toner" (-3) e sinaliza toner baixo pelo bit
+      - series: 'prtMarkerSuppliesLevel{instance="p1",printer="Epson",prtMarkerSuppliesIndex="1"}'
+        values: "-3x20"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p1",printer="Epson",prtMarkerSuppliesIndex="1"}'
+        values: "-2x20"
+      - series: 'hrPrinterDetectedErrorState{instance="p1",printer="Epson",hrDeviceIndex="1",hrPrinterDetectedErrorState="lowToner"}'
+        values: "1x20"
+      # p2 tem nível numérico (80%): o bit não deve gerar alerta duplicado
+      - series: 'prtMarkerSuppliesLevel{instance="p2",printer="Brother",prtMarkerSuppliesIndex="1"}'
+        values: "80x20"
+      - series: 'prtMarkerSuppliesMaxCapacity{instance="p2",printer="Brother",prtMarkerSuppliesIndex="1"}'
+        values: "100x20"
+      - series: 'hrPrinterDetectedErrorState{instance="p2",printer="Brother",hrDeviceIndex="1",hrPrinterDetectedErrorState="lowToner"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: PrinterTonerLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: p1
+              printer: Epson
+              hrDeviceIndex: "1"
+              hrPrinterDetectedErrorState: lowToner
+            exp_annotations:
+              summary: "Toner baixo em Epson"
+              description: "A impressora Epson informa toner baixo. Providencie a reposição."
+
+  # ------------------------------------------------------- Condições da impressora
+  - name: papel atolado e estado de erro sem causa conhecida
+    interval: 1m
+    input_series:
+      # p1: atolada (estado down explicado pelo atolamento)
+      - series: 'hrPrinterDetectedErrorState{instance="p1",printer="HP",hrDeviceIndex="1",hrPrinterDetectedErrorState="jammed"}'
+        values: "0 1x15"
+      - series: 'hrDeviceStatus{instance="p1",printer="HP",hrDeviceIndex="1",hrDeviceDescr="HP Color LaserJet"}'
+        values: "5x15"
+      - series: 'hrPrinterStatus{instance="p1",printer="HP",hrDeviceIndex="1",hrDeviceDescr="HP Color LaserJet"}'
+        values: "1x15"
+      # p2: down sem condição conhecida (ex.: falha no fusor)
+      - series: 'hrPrinterDetectedErrorState{instance="p2",printer="Kyocera",hrDeviceIndex="1",hrPrinterDetectedErrorState="jammed"}'
+        values: "0x15"
+      - series: 'hrDeviceStatus{instance="p2",printer="Kyocera",hrDeviceIndex="1",hrDeviceDescr="ECOSYS M2040dn"}'
+        values: "5x15"
+      - series: 'hrPrinterStatus{instance="p2",printer="Kyocera",hrDeviceIndex="1",hrDeviceDescr="ECOSYS M2040dn"}'
+        values: "1x15"
+      # p2: interface de rede "down" não é a impressora e não deve alertar
+      - series: 'hrDeviceStatus{instance="p2",printer="Kyocera",hrDeviceIndex="2",hrDeviceDescr="Ethernet"}'
+        values: "5x15"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PrinterPaperJam
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PrinterPaperJam
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: p1
+              printer: HP
+              hrDeviceIndex: "1"
+              hrPrinterDetectedErrorState: jammed
+            exp_annotations:
+              summary: "Papel atolado em HP"
+              description: "A impressora HP informa papel atolado há mais de 2 minutos."
+      - eval_time: 12m
+        alertname: PrinterErrorState
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: p2
+              printer: Kyocera
+              hrDeviceIndex: "1"
+              hrDeviceDescr: ECOSYS M2040dn
+            exp_annotations:
+              summary: "Impressora Kyocera em estado de erro"
+              description: "ECOSYS M2040dn (Kyocera) informa estado de erro há mais de 10 minutos, sem uma causa padrão identificada. Veja os alertas informados pela impressora no dashboard."
+
+  - name: manutencao solicitada inclui manutencao preventiva atrasada
+    interval: 1m
+    input_series:
+      - series: 'hrPrinterDetectedErrorState{instance="p1",printer="Ricoh",hrDeviceIndex="1",hrPrinterDetectedErrorState="overduePreventMaint"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: PrinterServiceRequested
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: p1
+              printer: Ricoh
+              hrDeviceIndex: "1"
+              hrPrinterDetectedErrorState: overduePreventMaint
+            exp_annotations:
+              summary: "Impressora Ricoh pede manutenção"
+              description: "A impressora Ricoh solicita manutenção (overduePreventMaint). Consulte o painel da impressora ou o suporte técnico."
+
+  # ------------------------------------------------------------ Monitoramento
+  - name: inventario vazio e invalido
+    interval: 1m
+    input_series:
+      - series: 'up{job="prometheus",instance="localhost:9090"}'
+        values: "1x20"
+      - series: 'prometheus_sd_file_read_errors_total{job="prometheus",instance="localhost:9090"}'
+        values: "0 0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NoPrintersConfigured
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: NoPrintersConfigured
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              job: printer-icmp
+            exp_annotations:
+              summary: "Nenhuma impressora cadastrada"
+              description: "O inventário prometheus/targets/*.yml está vazio ou ausente. Copie prometheus/printers.example.yml para prometheus/targets/printers.yml e cadastre as impressoras."
+      - eval_time: 4m
+        alertname: PrinterInventoryInvalid
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: prometheus
+              instance: localhost:9090
+            exp_annotations:
+              summary: "Erro ao ler o inventário de impressoras"
+              description: "O Prometheus não conseguiu ler um arquivo de prometheus/targets/ (YAML inválido?). Enquanto isso, as mudanças no inventário não valem. Rode `make validate` para ver o erro."
+
+  - name: componente do monitoramento fora do ar
+    interval: 1m
+    input_series:
+      - series: 'up{job="snmp-exporter",instance="snmp-exporter:9116"}'
+        values: "1 0x10"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: MonitoringComponentDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: snmp-exporter
+              instance: snmp-exporter:9116
+            exp_annotations:
+              summary: "Componente snmp-exporter do monitoramento fora do ar"
+              description: "O Prometheus não consegue coletar snmp-exporter (snmp-exporter:9116) há 5 minutos. Veja `docker compose ps` e `docker compose logs snmp-exporter`."

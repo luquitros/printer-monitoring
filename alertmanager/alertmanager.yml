@@ -1,0 +1,102 @@
+# Configuração do Alertmanager: para onde e quando os alertas são enviados.
+#
+# Por padrão nada é enviado: os alertas aparecem no Grafana (menu Alertas) e
+# em http://localhost:9093. Para receber notificações, descomente um ou mais
+# canais no receiver "equipe-ti" lá embaixo e rode `make reload`.
+#
+# Senhas e tokens ficam em arquivos dentro de alertmanager/secrets/ (fora do
+# git), referenciados pelas opções *_file. Exemplo:
+#   printf '%s' 'minha-senha' > alertmanager/secrets/smtp_password
+#
+# Valide as mudanças com `make validate`.
+
+global:
+  resolve_timeout: 5m
+  # E-mail (SMTP). Exemplo para Microsoft 365; para Gmail use
+  # smtp.gmail.com:587 com uma senha de app.
+  # smtp_smarthost: smtp.office365.com:587
+  # smtp_from: monitoramento@empresa.com.br
+  # smtp_auth_username: monitoramento@empresa.com.br
+  # smtp_auth_password_file: /etc/alertmanager/secrets/smtp_password
+  # smtp_require_tls: true
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+route:
+  receiver: equipe-ti
+  # Uma notificação por problema e por impressora.
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    # Informativos (ex.: inventário vazio) só aparecem nas telas.
+    - receiver: silencioso
+      matchers: ['severity="info"']
+
+    # Alertas das impressoras notificam só em horário comercial; os que
+    # surgirem fora dele são enviados quando o expediente começar.
+    # Para notificar 24x7, apague a linha active_time_intervals.
+    - receiver: equipe-ti
+      matchers: ['alertname=~"Printer.+"']
+      active_time_intervals: [horario-comercial]
+
+    # O restante (falhas do próprio monitoramento) notifica a qualquer hora.
+
+time_intervals:
+  - name: horario-comercial
+    time_intervals:
+      - weekdays: ["monday:friday"]
+        times:
+          - start_time: "07:00"
+            end_time: "19:00"
+        location: America/Sao_Paulo
+
+inhibit_rules:
+  # Impressora fora do ar: os outros alertas dela não acrescentam nada.
+  - source_matchers: ['alertname="PrinterDown"']
+    target_matchers: ['alertname=~"Printer.+"', 'alertname!="PrinterDown"']
+    equal: [instance]
+
+  # Suprimento acabando: o aviso de "baixo" do mesmo item é redundante.
+  - source_matchers: ['alertname="PrinterSupplyCritical"']
+    target_matchers: ['alertname="PrinterSupplyLow"']
+    equal: [instance, hrDeviceIndex, prtMarkerSuppliesIndex]
+  - source_matchers: ['alertname="PrinterTonerEmpty"']
+    target_matchers: ['alertname="PrinterTonerLow"']
+    equal: [instance]
+
+receivers:
+  - name: silencioso
+
+  - name: equipe-ti
+    # ---------------------------------------------------------------- E-mail
+    # Requer as opções smtp_* em "global" (acima).
+    # email_configs:
+    #   - to: ti@empresa.com.br
+    #     send_resolved: true
+    #     headers:
+    #       Subject: '{{ template "printer.title" . }}'
+    #     html: ""
+    #     text: '{{ template "printer.text" . }}'
+
+    # ------------------------------------------------------ Microsoft Teams
+    # Crie um fluxo "Postar em um chat ou canal quando uma solicitação de
+    # webhook for recebida" (Teams > Workflows) e salve a URL gerada em
+    # alertmanager/secrets/teams_webhook_url.
+    # msteamsv2_configs:
+    #   - webhook_url_file: /etc/alertmanager/secrets/teams_webhook_url
+    #     send_resolved: true
+    #     title: '{{ template "printer.title" . }}'
+    #     text: '{{ template "printer.text" . }}'
+
+    # -------------------------------------------------------------- Telegram
+    # Crie um bot com o @BotFather, salve o token em
+    # alertmanager/secrets/telegram_bot_token e informe o ID do chat/grupo.
+    # telegram_configs:
+    #   - bot_token_file: /etc/alertmanager/secrets/telegram_bot_token
+    #     chat_id: -1001234567890
+    #     send_resolved: true
+    #     parse_mode: HTML
+    #     message: '{{ template "printer.telegram" . }}'

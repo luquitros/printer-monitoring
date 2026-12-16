@@ -1,0 +1,27 @@
+# Módulos do blackbox_exporter usados pelos jobs printer-icmp e printer-http
+# do Prometheus (prometheus/prometheus.yml).
+#
+# Teste manual contra uma impressora (com a stack no ar):
+#   make probe IP=192.168.0.50     (ping e interface web, com detalhes)
+
+modules:
+  # A impressora está ligada e acessível na rede?
+  # Roda sem root: o container libera pings não privilegiados via sysctl
+  # net.ipv4.ping_group_range (veja docker-compose.yml).
+  icmp:
+    prober: icmp
+    timeout: 5s
+    icmp:
+      preferred_ip_protocol: ip4
+
+  # A interface web da impressora responde?
+  # Impressoras costumam usar certificado autoassinado e redirecionar
+  # HTTP -> HTTPS; por isso o certificado não é validado e os
+  # redirecionamentos são seguidos. Qualquer resposta 2xx é sucesso.
+  http_printer:
+    prober: http
+    timeout: 10s
+    http:
+      preferred_ip_protocol: ip4
+      tls_config:
+        insecure_skip_verify: true

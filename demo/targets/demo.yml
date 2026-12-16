@@ -1,0 +1,19 @@
+# Inventário da demonstração (make demo), no mesmo formato de
+# prometheus/printers.example.yml.
+
+- targets: ["demo-printer-mono"]
+  labels:
+    printer: "Brother HL-L5102DW - Financeiro"
+    location: "Matriz - 2º andar"
+
+- targets: ["demo-printer-color"]
+  labels:
+    printer: "HP Color LaserJet M479 - Marketing"
+    location: "Matriz - 3º andar"
+
+# Endereço reservado para documentação (RFC 5737): nunca responde, então
+# mostra como aparece uma impressora fora do ar.
+- targets: ["192.0.2.10"]
+  labels:
+    printer: "Epson WF-C5790 - Recepção"
+    location: "Filial Centro"

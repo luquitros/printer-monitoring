@@ -1,0 +1,122 @@
+# Configuração do Prometheus.
+#
+# As impressoras NÃO ficam aqui: elas ficam no inventário
+# prometheus/targets/*.yml (modelo em prometheus/printers.example.yml), relido
+# automaticamente em até 1 minuto. Edite este arquivo só para mudar a coleta;
+# depois rode `make reload`.
+#
+# Cada impressora do inventário é verificada por três jobs:
+#   printer-icmp  ping, via blackbox_exporter      -> está na rede?
+#   printer-http  interface web, via blackbox      -> o servidor web responde?
+#   printer-snmp  SNMP, via snmp_exporter          -> toner, páginas, erros...
+# Em todos eles o rótulo "instance" é o IP/hostname da impressora, o que
+# permite cruzar as métricas dos três jobs.
+
+global:
+  scrape_interval: 60s
+  scrape_timeout: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # ------------------------------------------------------------- Impressoras
+  - job_name: printer-icmp
+    scrape_interval: 30s
+    metrics_path: /probe
+    params:
+      module: [icmp]
+    file_sd_configs: &printer_inventory
+      - files: ["/etc/prometheus/targets/*.yml"]
+        refresh_interval: 1m
+    relabel_configs:
+      # Sem o rótulo "printer" no inventário, o nome exibido é o endereço.
+      - &default_printer_name
+        source_labels: [printer, __address__]
+        regex: ";(.+)"
+        target_label: printer
+      - &instance_is_printer_address
+        source_labels: [__address__]
+        target_label: instance
+      - source_labels: [__address__]
+        target_label: __param_target
+      - &via_blackbox
+        target_label: __address__
+        replacement: blackbox-exporter:9115
+      # Opções do inventário não viram rótulos das métricas.
+      - &drop_inventory_options
+        regex: "snmp_auth|http_url|probe_http|probe_snmp"
+        action: labeldrop
+
+  - job_name: printer-http
+    metrics_path: /probe
+    params:
+      module: [http_printer]
+    file_sd_configs: *printer_inventory
+    relabel_configs:
+      # probe_http: "false" no inventário desliga este teste.
+      - source_labels: [probe_http]
+        regex: "false"
+        action: drop
+      - *default_printer_name
+      - *instance_is_printer_address
+      # URL padrão http://<endereço>/; http_url no inventário substitui.
+      - source_labels: [__address__]
+        target_label: __param_target
+        replacement: "http://${1}/"
+      - source_labels: [http_url]
+        regex: "(.+)"
+        target_label: __param_target
+      - *via_blackbox
+      - *drop_inventory_options
+
+  - job_name: printer-snmp
+    scrape_timeout: 30s
+    metrics_path: /snmp
+    params:
+      module: [printer]
+      auth: [public_v2]
+    file_sd_configs: *printer_inventory
+    relabel_configs:
+      # probe_snmp: "false" no inventário desliga a coleta SNMP.
+      - source_labels: [probe_snmp]
+        regex: "false"
+        action: drop
+      - *default_printer_name
+      - *instance_is_printer_address
+      - source_labels: [__address__]
+        target_label: __param_target
+      # snmp_auth no inventário escolhe a credencial (snmp-exporter/*.yml).
+      - source_labels: [snmp_auth]
+        regex: "(.+)"
+        target_label: __param_auth
+      - target_label: __address__
+        replacement: snmp-exporter:9116
+      - *drop_inventory_options
+
+  # --------------------------------------------- Componentes do monitoramento
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  - job_name: blackbox-exporter
+    static_configs:
+      - targets: ["blackbox-exporter:9115"]
+
+  - job_name: snmp-exporter
+    static_configs:
+      - targets: ["snmp-exporter:9116"]
+
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]

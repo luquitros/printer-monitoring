@@ -1,0 +1,38 @@
+# Modo demonstração: duas impressoras simuladas (SNMP + interface web) e uma
+# terceira que não existe, para ver painéis e alertas sem impressora de verdade.
+#
+#   make demo        sobe a demo em http://localhost:3000
+#   make demo-down   derruba a demo e apaga os dados dela
+#
+# Usado junto com o docker-compose.yml principal (os caminhos são relativos à
+# raiz do repositório). O inventário da demo (demo/targets/) substitui o seu e
+# os dados ficam em volumes próprios (projeto printer-monitoring-demo).
+
+x-printer: &printer
+  build: ./demo/printer-simulator
+  image: printer-monitoring/printer-simulator:local
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  sysctls:
+    # Permite escutar nas portas 80 e 161 sem ser root.
+    net.ipv4.ip_unprivileged_port_start: "0"
+
+services:
+  demo-printer-mono:
+    <<: *printer
+    volumes:
+      - ./demo/printer-simulator/data/mono:/data:ro
+
+  demo-printer-color:
+    <<: *printer
+    volumes:
+      - ./demo/printer-simulator/data/color:/data:ro
+
+  prometheus:
+    volumes:
+      - ./demo/targets:/etc/prometheus/targets:ro

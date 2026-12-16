@@ -1,2 +1,6 @@
-prometheus/prometheus.yml
+# Configuração local e segredos
 .env
+prometheus/targets/*.yml
+snmp-exporter/auths.yml
+alertmanager/secrets/*
+!alertmanager/secrets/.gitkeep
